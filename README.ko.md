@@ -224,6 +224,12 @@ codex 바이너리 탐색 순서: `CODEX_BIN` → `$PATH`의 `codex` →
 `~/.npm-global/bin/codex` → `~/.bun/bin/codex` → `/usr/local/bin/codex` →
 `/opt/homebrew/bin/codex`.
 
+> duct-cli는 codex 버전을 **핀 고정하지 않는다** — 항상 클라이언트에 설치된
+> codex를 따라가므로, codex를 업그레이드하면 duct 재빌드 없이 즉시 적용된다.
+> (0.140의 디스크 미저장 회귀를 피하려 0.139 핀이 잠시 존재했으나, 2026-07-10
+> API가 구버전 CLI를 서버 측에서 거부하기 시작해 PR #3에서 제거됨.)
+> 특정 바이너리를 강제하려면 `CODEX_BIN` 또는 `--bin`을 사용.
+
 ## 모델
 
 | 모델 | 비고 |
@@ -275,6 +281,14 @@ package.json  # bin: { duct: ./src/cli.ts }, build 스크립트
   `-v` 로 `[duct] 폴링: 이미지 N개 + turn 완료 → finalize` 로그 확인.
 - **ChatGPT 로그인 만료**: `codex login` 세션이 끊기면 duct도 실패.
   `codex --version` 또는 `codex exec --json "ping"` 으로 주기 점검.
+- **codex 최신 유지**: OpenAI가 구버전 CLI를 서버 측에서 차단한다 — 오래된
+  codex는 어느 날 갑자기 `400 "The '<model>' model requires a newer version
+  of Codex"` 로 실패할 수 있다 (2026-07-10 기존 0.139 핀이 이걸로 깨짐,
+  이슈 #2 참고). 이 메시지가 보이면 codex를 업그레이드
+  (`npm i -g @openai/codex@latest`). 반대로 codex 신버전이 디스크 저장을
+  다시 깨뜨리는 경우(0.140의 openai/codex#28526 같은)에는 세션 rollout
+  폴백이 이미지를 자동 복구한다. 참고: codex 0.144부터 파일명이
+  `ig_{call_id}.png` 대신 `exec-{uuid}.png`.
 - **stdin 이슈 방지**: duct-cli는 항상 `stdio: ['ignore', ...]`로 codex를
   띄웁니다. 과거 codex의 `Reading additional input from stdin…` 대기로
   멈추는 이슈 예방.

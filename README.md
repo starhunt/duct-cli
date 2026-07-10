@@ -226,6 +226,13 @@ codex binary lookup order: `CODEX_BIN` → `codex` on `$PATH` →
 `~/.npm-global/bin/codex` → `~/.bun/bin/codex` → `/usr/local/bin/codex` →
 `/opt/homebrew/bin/codex`.
 
+> duct-cli deliberately does **not** pin a codex version — it always follows
+> whatever codex is installed on the client, so upgrading codex applies
+> immediately with no duct rebuild. (A local 0.139 pin briefly existed to dodge
+> the 0.140 disk-write regression, but was removed in PR #3 after the API began
+> rejecting old CLIs server-side on 2026-07-10.) To force a specific binary,
+> use `CODEX_BIN` or `--bin`.
+
 ## Models
 
 | Model | Notes |
@@ -279,6 +286,15 @@ package.json  # bin: { duct: ./src/cli.ts }, build scripts
   finalize` log with `-v`.
 - **ChatGPT login expiry**: if the `codex login` session drops, duct fails too.
   Periodically check with `codex --version` or `codex exec --json "ping"`.
+- **Keep codex up to date**: OpenAI gates old CLI versions server-side — an
+  outdated codex can suddenly start failing with
+  `400 "The '<model>' model requires a newer version of Codex"` (this is what
+  broke the former 0.139 pin on 2026-07-10, see issue #2). If image generation
+  fails with that message, upgrade codex (`npm i -g @openai/codex@latest`).
+  If a codex release ever regresses disk writes again (like 0.140,
+  openai/codex#28526), the session-rollout fallback recovers images
+  automatically. Note: codex ≥0.144 names files `exec-{uuid}.png` instead of
+  `ig_{call_id}.png`.
 - **stdin issue prevention**: duct-cli always launches codex with
   `stdio: ['ignore', ...]`, preventing the past issue of stalling on codex's
   `Reading additional input from stdin…` wait.
