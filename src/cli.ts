@@ -19,16 +19,13 @@ const GENERATED_IMAGES_DIR = path.join(CODEX_HOME, "generated_images");
 // codex 세션 rollout(JSONL) 저장 위치 — 0.140 회귀(#28526) 폴백에 사용
 const SESSIONS_DIR = path.join(CODEX_HOME, "sessions");
 
-// duct 전용으로 핀 고정한 codex 0.139 (있으면 우선 사용).
-// codex 0.140.0은 codex exec에서 image_gen 결과를 디스크에 안 쓰는 회귀가 있어
-// (openai/codex#28526), 네이티브 저장이 정상인 0.139를 우선한다.
-// 없으면 PATH의 codex(최신)로 떨어지고, rollout 폴백이 이미지를 복구한다.
-const PINNED_CODEX_039 = path.join(os.homedir(), ".duct-cli", "codex-0.139", "node_modules", ".bin", "codex");
-
-// codex 바이너리 경로 탐색 순서
+// codex 바이너리 경로 탐색 순서.
+// 과거에는 0.140의 디스크 미저장 회귀(openai/codex#28526)를 피해 0.139를
+// 핀 고정(~/.duct-cli/codex-0.139)했으나, 2026-07-10부터 서버가 구버전
+// CLI를 400으로 거부해 제거했다. 회귀는 0.144.1에서 수정 확인됨.
+// 디스크 미저장이 재발하면 rollout 폴백이 이미지를 복구한다.
 const CODEX_BIN_CANDIDATES = [
   process.env.CODEX_BIN,
-  PINNED_CODEX_039,
   "codex",
   path.join(os.homedir(), ".npm-global/bin/codex"),
   path.join(os.homedir(), ".bun/bin/codex"),
