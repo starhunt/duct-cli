@@ -20,7 +20,7 @@ it registers as `plugins/cliproxy-plugin-duct` and exposes itself naturally on t
 - ✅ Bun single-file binary (`bun build --compile`) — zero runtime dependencies
 - ✅ Validated with Korean infographic/poster prompts
 - ✅ Star-CLIProxy plugin integration (`provider: duct`, alias `duct-image` / `gpt-image-2`)
-- ✅ Uses the path where codex's default model (`gpt-5.4`) invokes the `image_gen`
+- ✅ Uses the path where codex's default model invokes the `image_gen`
   tool — sidesteps the issue of ChatGPT accounts rejecting dedicated model names
   like `gpt-image-1`
 
@@ -31,10 +31,10 @@ caller
   ↓ duct image "prompt"
 duct-cli
   ↓ spawn: codex exec --json --skip-git-repo-check \
-  ↓        --dangerously-bypass-approvals-and-sandbox "<wrapped prompt>"
+  ↓        --sandbox read-only --enable image_generation --disable shell_tool -- "<prompt>"
 codex CLI ─── invokes builtin image_gen 2.0 tool
   ↓
-~/.codex/generated_images/{thread_id}/ig_*.png  (saved by codex)
+~/.codex/generated_images/{thread_id}/*.png  (saved by codex)
   ↑ duct-cli detects it via directory polling
 duct-cli
   ↓ OpenAI Images API-compatible response (file:// url or b64_json)
@@ -74,8 +74,7 @@ Place a dedicated binary in the home directory so external tools like
 Star-CLIProxy can call it via a stable path.
 
 ```bash
-mkdir -p ~/.duct-cli
-bun build ./src/cli.ts --compile --outfile ~/.duct-cli/duct-cli
+bun run install:local
 
 # Health check
 ~/.duct-cli/duct-cli --help   # OK if help text prints
@@ -83,6 +82,11 @@ bun build ./src/cli.ts --compile --outfile ~/.duct-cli/duct-cli
 # Smoke test (real codex call)
 ~/.duct-cli/duct-cli image "a minimalist duct logo" -v
 ```
+
+On macOS both build and install apply an ad hoc signature to a fresh binary,
+verify it and run `--help` before replacing the target. If an older binary exits
+immediately with status 137, check `codesign --verify --strict ~/.duct-cli/duct-cli`.
+Run `bun run install:local` if verification fails. This does not include Apple notarization.
 
 > Bun `--compile` produces a native binary bundling the Bun runtime + the script.
 > A rebuild is required for an OS/arch different from the build machine.
@@ -98,7 +102,7 @@ bun build ./src/cli.ts --compile --outfile ~/.duct-cli/duct-cli
      - path: "./plugins/cliproxy-plugin-duct"
        config:
          cli_path: "/Users/<user>/.duct-cli/duct-cli"
-         default_model: ""            # leave empty to use codex default (gpt-5.4) — recommended
+         default_model: ""            # leave empty to use codex default — recommended
          max_concurrent: 1
          timeout_ms: 300000
 
@@ -146,10 +150,18 @@ Inline prompt → codex call → JSON result with image paths to stdout.
 }
 ```
 
+Attach one reference image to generate a variation in a separate file.
+
+```bash
+duct image -i boat.png "Keep the background and change the boat to orange"
+```
+
 ### `duct openai:images --in req.json --out res.json`
 
 The file-based interface used by the Star-CLIProxy plugin. It does I/O purely
 through files with no stdout noise, making it safe for large responses.
+
+The optional `size` is a prompt hint. Actual pixel dimensions can vary.
 
 **Request (`req.json`)**
 
@@ -205,7 +217,8 @@ duct image "prompt"               generate an image
 duct "prompt"                     generate an image (the "image" keyword may be omitted)
 duct openai:images --in req.json --out res.json
 
-  -m, --model <model>       specify codex model (default: codex config value gpt-5.4)
+  -i, --image <file>        reference image for the image command
+  -m, --model <model>       specify codex model (default: codex config value)
   -t, --timeout-ms <ms>     timeout (default 300000)
   -b, --bin <path>          override codex binary path
   -v, --verbose             [duct] event/polling logs to stderr
@@ -237,14 +250,9 @@ codex binary lookup order: `CODEX_BIN` → `codex` on `$PATH` →
 
 | Model | Notes |
 |-------|-------|
-| `gpt-5.4` *(recommended)* | codex default. Auto-invokes the `image_gen` tool. Uses the ChatGPT account as-is |
-| `gpt-image-2` | alias. The plugin guard automatically drops the `--model` arg and falls back to the codex default |
-| `dall-e-*` / `imagen-*` / `flux*`, etc. | auto-filtered by the plugin (codex's ChatGPT path doesn't accept them) |
-
-> Passing OpenAI platform-only image model names like `gpt-image-1` or `dall-e-3`
-> directly to `codex --model` gets rejected. When the Star-CLIProxy plugin's
-> `isCodexCompatibleModel()` guard detects such names, it omits `--model` and lets
-> the codex default config invoke the `image_gen` tool.
+| Omitted | Use the model configured in Codex |
+| `duct-image`, `gpt-image-*`, `dall-e-*`, `imagen-*` | Duct uses the configured Codex model for these image aliases |
+| Other names | Forwarded to Codex as supplied |
 
 ## Development
 
@@ -285,7 +293,7 @@ package.json  # bin: { duct: ./src/cli.ts }, build scripts
   suspect a timing race, check the `[duct] polling: N images + turn complete →
   finalize` log with `-v`.
 - **ChatGPT login expiry**: if the `codex login` session drops, duct fails too.
-  Periodically check with `codex --version` or `codex exec --json "ping"`.
+  Periodically check with `codex login status`.
 - **Keep codex up to date**: OpenAI gates old CLI versions server-side — an
   outdated codex can suddenly start failing with
   `400 "The '<model>' model requires a newer version of Codex"` (this is what

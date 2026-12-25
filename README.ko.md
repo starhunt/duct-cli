@@ -20,7 +20,7 @@ Images API 호환 응답을 돌려줍니다. Star-CLIProxy 본체 코드 수정 
 - ✅ Bun single-file binary (`bun build --compile`) — 런타임 의존성 제로
 - ✅ 한글 인포그래픽/포스터 프롬프트 검증 완료
 - ✅ Star-CLIProxy 플러그인 통합 (`provider: duct`, alias `duct-image` / `gpt-image-2`)
-- ✅ codex 기본 모델(`gpt-5.4`)이 `image_gen` 도구를 호출하는 경로 사용 —
+- ✅ codex 기본 모델이 `image_gen` 도구를 호출하는 경로 사용 —
   ChatGPT 계정에서 `gpt-image-1` 같은 전용 모델명 거부 이슈 우회
 
 ## 동작 원리
@@ -30,10 +30,10 @@ Images API 호환 응답을 돌려줍니다. Star-CLIProxy 본체 코드 수정 
   ↓ duct image "프롬프트"
 duct-cli
   ↓ spawn: codex exec --json --skip-git-repo-check \
-  ↓        --dangerously-bypass-approvals-and-sandbox "<wrapped prompt>"
+  ↓        --sandbox read-only --enable image_generation --disable shell_tool -- "<prompt>"
 codex CLI ─── builtin image_gen 2.0 도구 호출
   ↓
-~/.codex/generated_images/{thread_id}/ig_*.png  (codex가 저장)
+~/.codex/generated_images/{thread_id}/*.png  (codex가 저장)
   ↑ duct-cli가 디렉토리 폴링으로 감지
 duct-cli
   ↓ OpenAI Images API 호환 응답 (file:// url 또는 b64_json)
@@ -72,8 +72,7 @@ Star-CLIProxy 등 외부 도구가 안정적인 경로로 호출할 수 있도�
 바이너리를 홈 디렉토리에 배치합니다.
 
 ```bash
-mkdir -p ~/.duct-cli
-bun build ./src/cli.ts --compile --outfile ~/.duct-cli/duct-cli
+bun run install:local
 
 # 헬스 체크
 ~/.duct-cli/duct-cli --help   # 도움말 출력되면 OK
@@ -81,6 +80,11 @@ bun build ./src/cli.ts --compile --outfile ~/.duct-cli/duct-cli
 # 스모크 테스트 (실제 codex 호출)
 ~/.duct-cli/duct-cli image "a minimalist duct logo" -v
 ```
+
+macOS에서는 빌드와 설치 시 임시 파일에 로컬 서명을 적용한 뒤 서명과
+`--help` 실행을 검증합니다. 기존 실행 파일이 종료 코드 137로 즉시 종료되면
+`codesign --verify --strict ~/.duct-cli/duct-cli`로 확인하고 서명이 유효하지
+않을 때 `bun run install:local`로 다시 설치하세요. Apple 공증은 포함하지 않습니다.
 
 > Bun `--compile`은 Bun 런타임 + 스크립트를 하나로 묶은 native binary를
 > 만듭니다. 빌드 머신과 다른 OS/arch에는 재빌드 필요.
@@ -96,7 +100,7 @@ bun build ./src/cli.ts --compile --outfile ~/.duct-cli/duct-cli
      - path: "./plugins/cliproxy-plugin-duct"
        config:
          cli_path: "/Users/<user>/.duct-cli/duct-cli"
-         default_model: ""            # 비워두면 codex 기본(gpt-5.4) 사용 — 권장
+         default_model: ""            # 비워두면 codex 기본 사용 — 권장
          max_concurrent: 1
          timeout_ms: 300000
 
@@ -144,10 +148,18 @@ bun build ./src/cli.ts --compile --outfile ~/.duct-cli/duct-cli
 }
 ```
 
+참조 이미지 한 장을 첨부할 수 있습니다. 원본 파일은 그대로 유지됩니다.
+
+```bash
+duct image -i boat.png "배경은 유지하고 배만 주황색으로 바꿔줘"
+```
+
 ### `duct openai:images --in req.json --out res.json`
 
 Star-CLIProxy 플러그인이 사용하는 파일 기반 인터페이스. stdout 노이즈 없이
 파일로만 I/O해 대용량 응답에 안전.
+
+`size`는 프롬프트에 전달하는 희망 크기입니다. 실제 픽셀 크기는 달라질 수 있습니다.
 
 **요청 (`req.json`)**
 
@@ -203,7 +215,8 @@ duct image "프롬프트"             이미지 생성
 duct "프롬프트"                   이미지 생성 (image 키워드 생략 가능)
 duct openai:images --in req.json --out res.json
 
-  -m, --model <model>       codex 모델 지정 (기본: codex 설정값 gpt-5.4)
+  -i, --image <file>        참조 이미지 경로 (image 명령)
+  -m, --model <model>       codex 모델 지정 (기본: codex 설정값)
   -t, --timeout-ms <ms>     타임아웃 (기본 300000)
   -b, --bin <path>          codex 바이너리 경로 override
   -v, --verbose             stderr에 [duct] 이벤트/폴링 로그
@@ -234,14 +247,9 @@ codex 바이너리 탐색 순서: `CODEX_BIN` → `$PATH`의 `codex` →
 
 | 모델 | 비고 |
 |------|------|
-| `gpt-5.4` *(권장)* | codex 기본. `image_gen` 도구를 자동 호출. ChatGPT 계정 그대로 사용 |
-| `gpt-image-2` | alias. 플러그인 가드가 자동으로 `--model` 인자를 떨궈 codex 기본으로 폴백 |
-| `dall-e-*` / `imagen-*` / `flux*` 등 | 플러그인이 자동 필터링 (codex의 ChatGPT 경로는 수용 안 함) |
-
-> `gpt-image-1`, `dall-e-3` 등 OpenAI 플랫폼 전용 이미지 모델명을 그대로
-> `codex --model`로 넘기면 거부당합니다. Star-CLIProxy 플러그인의
-> `isCodexCompatibleModel()` 가드가 이런 이름을 감지하면 `--model`을
-> 생략하고 codex 기본 설정이 `image_gen` 도구를 호출하도록 유도합니다.
+| 생략 | Codex 설정의 기본 모델 사용 |
+| `duct-image`, `gpt-image-*`, `dall-e-*`, `imagen-*` | duct가 이미지 별칭을 감지해 Codex 기본 모델로 실행 |
+| 그 외 | Codex에 모델명을 그대로 전달 |
 
 ## 개발
 
@@ -280,7 +288,7 @@ package.json  # bin: { duct: ./src/cli.ts }, build 스크립트
   비동기로 떨어뜨릴 수 있어 5초 grace period 필요. 타이밍 레이스가 의심되면
   `-v` 로 `[duct] 폴링: 이미지 N개 + turn 완료 → finalize` 로그 확인.
 - **ChatGPT 로그인 만료**: `codex login` 세션이 끊기면 duct도 실패.
-  `codex --version` 또는 `codex exec --json "ping"` 으로 주기 점검.
+  `codex login status` 으로 주기 점검.
 - **codex 최신 유지**: OpenAI가 구버전 CLI를 서버 측에서 차단한다 — 오래된
   codex는 어느 날 갑자기 `400 "The '<model>' model requires a newer version
   of Codex"` 로 실패할 수 있다 (2026-07-10 기존 0.139 핀이 이걸로 깨짐,

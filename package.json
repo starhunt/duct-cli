@@ -8,7 +8,9 @@
   },
   "scripts": {
     "start": "bun run ./src/cli.ts",
-    "build": "bun build ./src/cli.ts --compile --outfile dist/duct-macos",
+    "build": "sh scripts/build.sh",
+    "install:local": "sh scripts/build.sh --install",
+    "test": "bun test",
     "typecheck": "bun x tsc --noEmit"
   },
   "devDependencies": {
