@@ -142,8 +142,9 @@ async function findGeneratedImages(
 
     for (const file of imageFiles) {
       const filePath = path.join(dirPath, file);
-      // ig_{call_id}.png 패턴에서 call_id 추출
-      const match = file.match(/^(ig_[a-z0-9]+)\.[a-z]+$/i);
+      const stat = await fs.lstat(filePath).catch(() => undefined);
+      if (!stat?.isFile() || !stat.size) continue;
+      const match = file.match(/^((?:ig_|exec-)[a-z0-9_-]+)\.[a-z]+$/i);
       results.push({
         filePath,
         callId: match?.[1],
@@ -171,7 +172,7 @@ async function findRolloutFile(threadId: string): Promise<string | undefined> {
   try {
     const entries = await fs.readdir(SESSIONS_DIR, { recursive: true });
     const match = entries.find(
-      (e) => typeof e === "string" && e.includes(threadId) && e.endsWith(".jsonl")
+      (e) => typeof e === "string" && e.endsWith(`-${threadId}.jsonl`)
     );
     return match ? path.join(SESSIONS_DIR, match) : undefined;
   } catch {
@@ -233,13 +234,16 @@ async function findImagesInRollout(
   const seen = new Set<string>();
   for (const call of calls) {
     const b64 = call.result as string;
-    if (typeof b64 !== "string" || b64.length < 100 || seen.has(b64)) continue;
+    if (seen.has(b64)) continue;
+    const bytes = Buffer.from(b64, "base64");
+    if (!bytes.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex")) ||
+        !bytes.subarray(-8).equals(Buffer.from("49454e44ae426082", "hex"))) continue;
     seen.add(b64);
     const rawId = typeof call.id === "string" ? call.id : `ig_recovered_${idx}`;
     const callId = /^ig_[a-z0-9]+$/i.test(rawId) ? rawId : `ig_recovered_${idx}`;
     const filePath = path.join(outDir, `${callId}.png`);
     try {
-      await fs.writeFile(filePath, Buffer.from(b64, "base64"));
+      await fs.writeFile(filePath, bytes, { flag: "wx" });
       results.push({ filePath, callId, mimeType: "image/png" });
       idx++;
     } catch {
@@ -263,26 +267,30 @@ const POST_TURN_GRACE_MS = 5_000; // turn.completed 후 이미지 도착 대기 
 
 async function runCodexImage(opts: {
   bin: string;
+  reference?: string;
+  size?: string;
   model?: string;
   prompt: string;
   timeoutMs: number;
   verbose: boolean;
 }): Promise<ImageResult> {
-  // codex가 image_gen 빌트인 도구를 호출하도록 명시적으로 유도
-  const wrappedPrompt = opts.prompt.includes("image_gen")
-    ? opts.prompt
-    : `다음 요구를 image_gen 빌트인 도구를 사용해 이미지로 생성해줘. 텍스트 응답이나 추가 설명 없이 이미지 생성만 수행할 것.\n\n요청: ${opts.prompt}`;
+  const wrappedPrompt = [
+    "Use only the built-in image_generation (image_gen) tool to generate the requested image.",
+    "Return the saved path on success or the exact error on failure.",
+    opts.size && opts.size !== "auto" ? `Requested size: ${opts.size} pixels.` : "",
+    `Image description: ${opts.prompt}`,
+  ].filter(Boolean).join("\n");
 
   const args = [
-    "exec",
-    "--json",
-    "--skip-git-repo-check",
-    "--dangerously-bypass-approvals-and-sandbox",
+    "exec", "--json", "--skip-git-repo-check",
+    "--sandbox", "read-only", "--enable", "image_generation", "--disable", "shell_tool",
   ];
-  if (opts.model) {
+  // Images API aliases select the tool, not the Codex reasoning model.
+  if (opts.model && !/^(?:duct-image|gpt-image|dall-e|imagen)(?:-|$)/i.test(opts.model)) {
     args.push("--model", opts.model);
   }
-  args.push(wrappedPrompt);
+  if (opts.reference) args.push("--image", path.resolve(opts.reference));
+  args.push("--", wrappedPrompt);
 
   if (opts.verbose) {
     console.error(`[duct] 실행: ${opts.bin} exec --json ... <prompt>`);
@@ -306,6 +314,7 @@ async function runCodexImage(opts: {
     async function finalize(): Promise<void> {
       if (resolved) return;
       resolved = true;
+      clearTimeout(timeout);
       if (pollTimer) clearInterval(pollTimer);
 
       const images: ImageResult["images"] = [];
@@ -316,7 +325,11 @@ async function runCodexImage(opts: {
         }
         // codex 0.140 회귀(#28526): 디스크 미저장 시 rollout에서 base64 복구
         if (found.length === 0) {
-          found = await findImagesInRollout(threadId, opts.verbose);
+          try {
+            found = await findImagesInRollout(threadId, opts.verbose);
+          } catch (err) {
+            errorMsg ??= (err as Error).message;
+          }
         }
         for (const img of found) {
           images.push({
@@ -343,7 +356,7 @@ async function runCodexImage(opts: {
         agentMessage: agentMessage || undefined,
         error:
           images.length === 0
-            ? errorMsg ??
+            ? errorMsg || agentMessage.trim() ||
               "이미지를 찾을 수 없습니다. codex가 image_gen 도구를 호출하지 못했을 수 있습니다."
             : undefined,
       });
@@ -388,7 +401,9 @@ async function runCodexImage(opts: {
         const event = JSON.parse(line) as CodexEvent;
 
         if (event.type === "thread.started" && "thread_id" in event) {
-          threadId = (event as ThreadStartedEvent).thread_id;
+          const id = (event as ThreadStartedEvent).thread_id;
+          if (typeof id !== "string" || !/^[a-z0-9_-]+$/i.test(id)) return;
+          threadId = id;
           if (opts.verbose) {
             console.error(`[duct] 스레드 시작: ${threadId}`);
           }
@@ -399,7 +414,9 @@ async function runCodexImage(opts: {
         if (event.type === "item.completed" && "item" in event) {
           const item = (event as ItemCompletedEvent).item;
           if (item.type === "agent_message" && typeof item.text === "string") {
-            agentMessage += item.text;
+            agentMessage = item.phase === "final_answer" ? item.text : agentMessage + item.text;
+          } else if (item.type === "error" && item.severity !== "warning" && typeof item.message === "string") {
+            errorMsg = item.message;
           }
           return;
         }
@@ -410,6 +427,12 @@ async function runCodexImage(opts: {
           if (opts.verbose) {
             console.error(`[duct] turn.completed`);
           }
+          return;
+        }
+
+        if (event.type === "turn.failed") {
+          const failure = event.error as { message?: string } | undefined;
+          if (failure?.message) errorMsg = failure.message;
           return;
         }
 
@@ -436,9 +459,14 @@ async function runCodexImage(opts: {
       }
     });
 
-    proc.on("close", async (code) => {
+    proc.on("error", (err) => {
+      errorMsg = err.message;
+      void finalize();
+    });
+
+    proc.on("close", (code, signal) => {
       if (code !== 0 && !errorMsg) {
-        errorMsg = stderrChunks.join("").trim() || `codex 종료 코드: ${code}`;
+        errorMsg = stderrChunks.join("").trim() || `codex 종료: ${signal ?? code}`;
       }
       // 프로세스가 끝났는데 아직 이미지를 못 찾았어도, 한 번 더 디렉토리 확인 후 종료
       if (!resolved) {
@@ -448,7 +476,7 @@ async function runCodexImage(opts: {
     });
 
     // 전체 타임아웃 (안전장치)
-    setTimeout(() => {
+    const timeout = setTimeout(() => {
       if (!resolved) {
         errorMsg = `타임아웃: ${opts.timeoutMs}ms 내에 이미지를 받지 못했습니다.`;
         finalize();
@@ -484,6 +512,7 @@ interface OpenAIImageResponse {
 }
 
 async function handleOpenAIImages(opts: {
+  model?: string;
   inFile: string;
   outFile: string;
   bin: string;
@@ -494,7 +523,8 @@ async function handleOpenAIImages(opts: {
 
   const result = await runCodexImage({
     bin: opts.bin,
-    model: input.model,
+    model: opts.model || input.model,
+    size: input.size,
     prompt: input.prompt,
     timeoutMs: opts.timeoutMs,
     verbose: opts.verbose,
@@ -551,6 +581,7 @@ interface CliArgs {
   bin: string;
   timeoutMs: number;
   verbose: boolean;
+  reference?: string;
   inFile?: string;
   outFile?: string;
 }
@@ -571,6 +602,7 @@ function parseArgs(argv: string[]): CliArgs {
       flags[key] = args[++i];
     } else if (arg.startsWith("-") && arg.length === 2 && i + 1 < args.length) {
       const shortMap: Record<string, string> = {
+        i: "image",
         m: "model",
         t: "timeout-ms",
         b: "bin",
@@ -598,6 +630,7 @@ function parseArgs(argv: string[]): CliArgs {
     bin: resolveCodexBin(flags["bin"] as string | undefined),
     timeoutMs: Number(flags["timeout-ms"]) || DEFAULT_TIMEOUT_MS,
     verbose: !!flags["verbose"],
+    reference: flags["image"] as string | undefined,
     inFile: flags["in"] as string | undefined,
     outFile: flags["out"] as string | undefined,
   };
@@ -614,6 +647,7 @@ ${APP_NAME} — Codex CLI 기반 이미지 생성 도구 (Star-cliProxy 플러�
                                     OpenAI 호환 이미지 생성
 
 옵션:
+  -i, --image <file>        참조 이미지 경로 (image 명령)
   -m, --model <model>       codex 모델 지정 (기본: codex 설정값)
   -t, --timeout-ms <ms>     타임아웃 (기본: 300000)
   -b, --bin <path>          codex 바이너리 경로
@@ -628,7 +662,7 @@ ${APP_NAME} — Codex CLI 기반 이미지 생성 도구 (Star-cliProxy 플러�
   duct openai:images --in req.json --out res.json --verbose
 
 이미지 위치:
-  ~/.codex/generated_images/{thread_id}/ig_*.png 에 저장됩니다.
+  ~/.codex/generated_images/{thread_id}/*.png 에 저장됩니다.
   (CODEX_HOME 환경변수가 설정되어 있으면 그 경로 하위)
 
 환경 변수:
@@ -655,6 +689,7 @@ async function main(): Promise<void> {
       const result = await runCodexImage({
         bin: args.bin,
         model: args.model,
+        reference: args.reference,
         prompt: args.prompt,
         timeoutMs: args.timeoutMs,
         verbose: args.verbose,
@@ -673,6 +708,7 @@ async function main(): Promise<void> {
       }
 
       await handleOpenAIImages({
+        model: args.model,
         inFile: args.inFile,
         outFile: args.outFile,
         bin: args.bin,
